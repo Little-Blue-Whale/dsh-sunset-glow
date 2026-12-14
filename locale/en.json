@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Glow forecast: sunset and sunrise",
+    "description": "Check whether the next sunset or sunrise will burn. Open this page from the sunset icon in the left sidebar and switch between the two at the top: it reads the peak time, layered cloud cover, aerosol and precipitation, then turns them into a vividness score, one verdict and the window when it is worth looking up. Opened in the afternoon, the sunrise side points at tomorrow morning. The city can be changed and the choice is saved on this machine. Data comes from Open-Meteo and is a forecast, not a photo. Turning the plugin off removes only this page.",
+    "detail": "docs/DETAIL.md"
+  }
+}
