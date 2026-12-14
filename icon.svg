@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="Sunset glow forecast">
+  <defs>
+    <linearGradient id="sgIconSun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f6b26b"/>
+      <stop offset="1" stop-color="#e2634a"/>
+    </linearGradient>
+  </defs>
+  <path d="M11.5 25.4a6.5 6.5 0 0 1 13 0Z" fill="url(#sgIconSun)"/>
+  <path d="M6.5 25.4h23" fill="none" stroke="#6f7a8c" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M18 9.4v3.2" fill="none" stroke="#e08a52" stroke-width="2" stroke-linecap="round"/>
+  <path d="M11.4 12.4l2.3 2.2" fill="none" stroke="#e08a52" stroke-width="2" stroke-linecap="round"/>
+  <path d="M24.6 12.4l-2.3 2.2" fill="none" stroke="#e08a52" stroke-width="2" stroke-linecap="round"/>
+</svg>

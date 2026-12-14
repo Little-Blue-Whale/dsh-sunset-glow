@@ -1,0 +1,9 @@
+# 火烧云预报 · bundle patch
+#
+# 只插插件本体一行主机侧代码。不动 profile 的 package.json，也不改别的插件。
+# 城市选择落在本机（默认 ~/.dsh/sunset-glow/settings.json），不写在这里 ——
+# 写死路径会让别人装到不存在的目录。
+- insert:
+    - id: 'dsh-sunset-glow:firecloud'
+      name: 'dsh-sunset-glow'
+      config: {}

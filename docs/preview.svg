@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" role="img" aria-label="A burning sunset: layered clouds lit orange above a low horizon">
+  <defs>
+    <linearGradient id="sgPreviewSky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22304e"/>
+      <stop offset="0.34" stop-color="#5d4a6d"/>
+      <stop offset="0.6" stop-color="#b85c5a"/>
+      <stop offset="0.78" stop-color="#e6794f"/>
+      <stop offset="0.9" stop-color="#f7a962"/>
+    </linearGradient>
+    <linearGradient id="sgPreviewSun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff3d0"/>
+      <stop offset="1" stop-color="#ffcf8e"/>
+    </linearGradient>
+    <linearGradient id="sgPreviewGlow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd79a" stop-opacity="0"/>
+      <stop offset="1" stop-color="#ffd79a" stop-opacity="0.75"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="640" height="300" fill="url(#sgPreviewSky)"/>
+
+  <rect x="0" y="196" width="640" height="60" fill="url(#sgPreviewGlow)"/>
+
+  <rect x="0" y="30" width="640" height="26" rx="13" fill="#182238" opacity="0.34"/>
+  <rect x="60" y="72" width="214" height="13" rx="6.5" fill="#6f5d86" opacity="0.55"/>
+  <rect x="330" y="90" width="252" height="14" rx="7" fill="#8a5f7a" opacity="0.5"/>
+
+  <rect x="136" y="116" width="302" height="16" rx="8" fill="#ff8a5c" opacity="0.75"/>
+  <rect x="34" y="138" width="232" height="14" rx="7" fill="#ff6f52" opacity="0.68"/>
+  <rect x="348" y="146" width="242" height="15" rx="7.5" fill="#ffa963" opacity="0.8"/>
+  <rect x="176" y="166" width="282" height="13" rx="6.5" fill="#ffcf8a" opacity="0.85"/>
+  <rect x="58" y="182" width="202" height="11" rx="5.5" fill="#ff8f6b" opacity="0.6"/>
+  <rect x="392" y="186" width="192" height="11" rx="5.5" fill="#ff7d5e" opacity="0.6"/>
+
+  <path d="M238 212a62 62 0 0 1 124 0Z" fill="url(#sgPreviewSun)"/>
+  <rect x="0" y="208" width="640" height="4" fill="#ffd9a0" opacity="0.5"/>
+
+  <rect x="0" y="212" width="640" height="88" fill="#222a38"/>
+  <rect x="0" y="212" width="640" height="3" fill="#3d4759"/>
+  <path d="M0 246h120l26 14H0Z" fill="#1a2130" opacity="0.85"/>
+  <path d="M520 240h120v30H548Z" fill="#1a2130" opacity="0.85"/>
+</svg>

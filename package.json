@@ -1,0 +1,64 @@
+{
+  "name": "dsh-sunset-glow",
+  "version": "1.0.0",
+  "description": "火烧云预报：左侧栏一枚图标，点开就能看这一场晚霞或朝霞会不会烧起来——按落日/日出时刻的分层云量、气溶胶和降水算一个鲜艳度等级，早晚可切换。城市可改，选择存在本机。",
+  "author": "Little-Blue-Whale",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Little-Blue-Whale/dsh-sunset-glow.git"
+  },
+  "homepage": "https://github.com/Little-Blue-Whale/dsh-sunset-glow#readme",
+  "bugs": {
+    "url": "https://github.com/Little-Blue-Whale/dsh-sunset-glow/issues"
+  },
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "host/",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/en.json",
+    "locale/zh.json",
+    "docs",
+    "icon.svg",
+    "selftest.mjs",
+    "selftest-client.mjs",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.1",
+    "node": ">=22"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "sunset",
+    "weather",
+    "火烧云"
+  ],
+  "license": "MIT"
+}
