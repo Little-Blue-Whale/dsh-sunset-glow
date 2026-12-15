@@ -10,8 +10,11 @@
  * 接口挂在 /api/sunset-glow 前缀下，只接本机请求，随插件卸载一起摘掉。
  * ============================================================================
  */
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { buildReport, geocode } from './host/forecast.js'
-import { normalizeCity, readSettings, writeSettings } from './host/state.js'
+import { grabIrFrame, encodeGrayPng } from './host/himawari.js'
+import { normalizeCity, readSettings, stateDir, writeSettings } from './host/state.js'
 
 const ROUTE = '/api/sunset-glow'
 const MAX_BODY = 64 * 1024
@@ -77,6 +80,28 @@ export function apply(ctx) {
       const report = await buildReport(city)
       return { ok: true, report }
     },
+
+    // 云图：给一个 UTC 时刻（YYYYMMDDHHMM），取那一刻广州上空的红外云图。
+    // 返回的是 PNG 字节，不走 JSON。同一个时刻只会下载一次，之后读盘。
+    'GET /satellite': async (req, url) => {
+      const utc = String(url.searchParams.get('utc') || '')
+      if (!/^\d{12}$/.test(utc)) throw new Error('云图要一个 12 位的 UTC 时刻，例如 202612140940')
+      const size = Math.min(640, Math.max(160, Number(url.searchParams.get('size')) || 320))
+      const { city } = readSettings()
+
+      const dir = join(stateDir(), 'frames')
+      const file = join(dir, `${utc}_${city.latitude.toFixed(2)}_${city.longitude.toFixed(2)}_${size}.png`)
+      try {
+        return { png: readFileSync(file) }
+      } catch {
+        // 没缓存，去拉
+      }
+      const frame = await grabIrFrame({ timeUtc: utc, center: { lat: city.latitude, lon: city.longitude }, size })
+      const png = encodeGrayPng(frame.width, frame.height, frame.gray)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(file, png)
+      return { png }
+    },
   }
 
   ctx.effect(
@@ -102,7 +127,18 @@ export function apply(ctx) {
           return
         }
         try {
-          sendJson(res, 200, await route(req, url))
+          const result = await route(req, url)
+          // 云图是二进制，其余都是 JSON。
+          if (result && result.png) {
+            res.writeHead(200, {
+              'content-type': 'image/png',
+              'content-length': result.png.length,
+              'cache-control': 'private, max-age=600',
+            })
+            res.end(result.png)
+          } else {
+            sendJson(res, 200, result)
+          }
         } catch (error) {
           sendJson(res, 400, { ok: false, error: String((error && error.message) || error) })
         }

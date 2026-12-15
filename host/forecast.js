@@ -374,6 +374,8 @@ export async function buildReport(city) {
       longitude: city.longitude,
     },
     date: sunset.date,
+    // 云图要用：把 report 里的当地墙上时间换算成 UTC 需要它。
+    utcOffsetSeconds: offsetSec,
     sunset,
     sunrise,
     updatedAt: new Date().toISOString(),

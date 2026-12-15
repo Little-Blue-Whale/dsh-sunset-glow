@@ -81,6 +81,12 @@ window.__ModuleLoader__.load({
         aerosol_derived: '按 PM2.5 折算',
         aerosol_morning: '早晨按水汽折算过',
         aerosol_missing: '这一带没有气溶胶数据，已跳过这项',
+        section_frame: '日落时刻云图',
+        frame_hint: '红外云图，亮的是冷云顶（高云），暗的是地表或低云。这是那一刻天上真实的云，不是预报。',
+        frame_load: '拉一张云图',
+        frame_loading: '正在取卫星图…',
+        frame_error: '没拉到：',
+        frame_time: '卫星时刻 {time} UTC',
         source: '数据：Open-Meteo · 估算值，以肉眼为准',
         updated_at: '更新于 {time}',
       },
@@ -139,6 +145,12 @@ window.__ModuleLoader__.load({
         aerosol_derived: 'derived from PM2.5',
         aerosol_morning: 'morning moisture allowed for',
         aerosol_missing: 'No aerosol data for this area; the factor was skipped',
+        section_frame: 'Cloud image at sunset',
+        frame_hint: 'Infrared: bright is a cold cloud top (high cloud), dark is surface or low cloud. This is what the sky actually held at that moment, not a forecast.',
+        frame_load: 'Fetch a cloud image',
+        frame_loading: 'Fetching satellite image…',
+        frame_error: 'Failed: ',
+        frame_time: 'Satellite time {time} UTC',
         source: 'Data: Open-Meteo · an estimate, trust your eyes',
         updated_at: 'Updated {time}',
       },
@@ -199,6 +211,9 @@ window.__ModuleLoader__.load({
 .sg-placeholder-text{font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary)}
 .sg-error{display:flex;align-items:center;gap:10px;flex-wrap:wrap;border:1px solid var(--dsw-alias-state-error-primary);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:10px 14px;font-size:12.5px;line-height:19px;color:var(--dsw-alias-state-error-primary)}
 .sg-error-inline{font-size:11.5px;line-height:17px;color:var(--dsw-alias-state-error-primary)}
+.sg-frame{display:flex;flex-direction:column;gap:10px;align-items:flex-start}
+.sg-frame img{width:100%;max-width:420px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);image-rendering:auto;display:block}
+.sg-frame-meta{font-size:11.5px;line-height:17px;color:var(--dsw-alias-label-secondary)}
 .sg-foot{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11.5px;line-height:17px;color:var(--dsw-alias-label-secondary)}
 @media (max-width:560px){
   .sg-hero{flex-direction:column;gap:12px}
@@ -331,6 +346,9 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState(false)
       const [error, setError] = React.useState('')
 
+      // 云图：null 表示还没拉，{loading} / {url,utc} / {error}
+      const [frame, setFrame] = React.useState(null)
+
       const [picker, setPicker] = React.useState(false)
       const [query, setQuery] = React.useState('')
       const [hits, setHits] = React.useState([])
@@ -356,6 +374,46 @@ window.__ModuleLoader__.load({
         } finally {
           if (alive.current) setBusy(false)
         }
+      }, [])
+
+      // 云图时刻：日落那一刻往前 5 分钟，对齐到卫星的 10 分钟节拍。
+      // report 里的钟点是当地墙上时间，要用 utcOffsetSeconds 换算成 UTC。
+      const frameUtc = (() => {
+        const w = report ? report.sunset : null
+        if (!w || !w.date || !w.clock) return null
+        const wall = Date.parse(`${w.date}T${w.clock}:00Z`)
+        if (Number.isNaN(wall)) return null
+        const utcMs = wall - (report.utcOffsetSeconds || 0) * 1000 - 5 * 60000
+        const slot = new Date(Math.floor(utcMs / 600000) * 600000)
+        const p = (n) => String(n).padStart(2, '0')
+        return `${slot.getUTCFullYear()}${p(slot.getUTCMonth() + 1)}${p(slot.getUTCDate())}${p(slot.getUTCHours())}${p(slot.getUTCMinutes())}`
+      })()
+
+      const loadFrame = React.useCallback(async () => {
+        if (!frameUtc) return
+        setFrame({ loading: true, utc: frameUtc })
+        try {
+          const res = await fetch(`${ROUTE}/satellite?utc=${frameUtc}&size=320`)
+          if (!res.ok) {
+            let msg = `HTTP ${res.status}`
+            try { const j = await res.json(); if (j && j.error) msg = j.error } catch { /* 不是 JSON 就算了 */ }
+            throw new Error(msg)
+          }
+          const blob = await res.blob()
+          const url = URL.createObjectURL(blob)
+          if (!alive.current) { URL.revokeObjectURL(url); return }
+          setFrame((prev) => {
+            if (prev && prev.url) URL.revokeObjectURL(prev.url)
+            return { url, utc: frameUtc }
+          })
+        } catch (err) {
+          if (alive.current) setFrame({ error: errorText(err), utc: frameUtc })
+        }
+      }, [frameUtc])
+
+      // 组件走的时候把 blob 收掉，别漏内存。
+      React.useEffect(() => () => {
+        setFrame((prev) => { if (prev && prev.url) URL.revokeObjectURL(prev.url); return null })
       }, [])
 
       // 打开这一页：先问本机存的是哪个城市，再看内存里那份还新不新。
@@ -618,7 +676,33 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sg-metrics' }, metrics),
         )
 
-        body = [hero, cloudsSection, surfaceSection]
+        const frameBody = (() => {
+          if (!frame) {
+            return h('button', {
+              type: 'button',
+              className: 'sg-btn sg-btn-primary',
+              onClick: loadFrame,
+              disabled: !frameUtc,
+            }, t('frame_load'))
+          }
+          if (frame.loading) return h('div', { className: 'sg-hint' }, t('frame_loading'))
+          if (frame.error) return h('div', { className: 'sg-error-inline', role: 'alert' }, `${t('frame_error')}${frame.error}`)
+          return h('div', null,
+            h('img', { src: frame.url, alt: t('section_frame'), width: 320, height: 320 }),
+            h('div', { className: 'sg-frame-meta' },
+              t('frame_time', { time: `${frame.utc.slice(0, 4)}-${frame.utc.slice(4, 6)}-${frame.utc.slice(6, 8)} ${frame.utc.slice(8, 10)}:${frame.utc.slice(10, 12)}` })),
+          )
+        })()
+
+        const frameSection = h('div', { className: 'sg-section', key: 'frame' },
+          h('div', { className: 'sg-section-title' }, t('section_frame')),
+          h('div', { className: 'sg-frame' },
+            frameBody,
+            h('div', { className: 'sg-hint' }, t('frame_hint')),
+          ),
+        )
+
+        body = [hero, cloudsSection, surfaceSection, frameSection]
       } else {
         body = [h('div', { className: 'sg-section sg-placeholder', key: 'empty' },
           h('div', { className: 'sg-placeholder-text' }, busy ? t('loading') : t('empty')),

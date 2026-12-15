@@ -60,5 +60,8 @@
     "weather",
     "火烧云"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "unbzip2-stream": "^1.4.3"
+  }
 }
