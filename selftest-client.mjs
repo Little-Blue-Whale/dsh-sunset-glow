@@ -90,6 +90,7 @@ function reply(url, payload) {
 const FAKE_REPORT = {
   city: { name: '广州', admin1: '广东', country: '中国', latitude: 23.1167, longitude: 113.25 },
   date: '2026-12-14',
+  utcOffsetSeconds: 28800,
   sunset: {
     kind: 'sunset',
     date: '2026-12-14',
@@ -359,6 +360,16 @@ check('三层云量都在', ['55%', '25%', '12%'].every((v) => pageText.includes
 check('气溶胶显示了 AOD', pageText.includes('0.35'), '')
 check('降水显示了概率', pageText.includes('10%'), '')
 check('没有报错条', findAll(tree, (node) => node.props && node.props.role === 'alert').length === 0)
+
+console.log('云图：')
+{
+  const t2 = textOf(tree)
+  check('有云图区块标题', t2.includes('日落时刻云图'), '')
+  const btn = findAll(tree, (node) => node.type === 'button' && String(textOf(node)) === '拉一张云图')[0]
+  check('有取云图按钮', Boolean(btn))
+  check('按钮可点（说明算出了卫星时刻）', btn && btn.props.disabled === false, String(btn && btn.props.disabled))
+  check('说明了红外图的读法', t2.includes('亮的是冷云顶'), '')
+}
 
 console.log('切到朝霞：')
 {
