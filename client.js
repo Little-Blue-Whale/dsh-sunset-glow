@@ -84,7 +84,7 @@ window.__ModuleLoader__.load({
         section_frame: '日落时刻云图',
         frame_hint: '红外云图，亮的是冷云顶（高云），暗的是地表或低云。这是那一刻天上真实的云，不是预报。',
         frame_load: '拉一张云图',
-        frame_loading: '正在取卫星图…',
+        frame_loading: '正在取卫星图…（第一次要下载几 MB，慢的时候一两分钟；之后走缓存）',
         frame_error: '没拉到：',
         frame_time: '卫星时刻 {time} UTC',
         source: '数据：Open-Meteo · 估算值，以肉眼为准',
@@ -148,7 +148,7 @@ window.__ModuleLoader__.load({
         section_frame: 'Cloud image at sunset',
         frame_hint: 'Infrared: bright is a cold cloud top (high cloud), dark is surface or low cloud. This is what the sky actually held at that moment, not a forecast.',
         frame_load: 'Fetch a cloud image',
-        frame_loading: 'Fetching satellite image…',
+        frame_loading: 'Fetching satellite image… (a few MB the first time, up to a minute or two on a slow link; cached afterwards)',
         frame_error: 'Failed: ',
         frame_time: 'Satellite time {time} UTC',
         source: 'Data: Open-Meteo · an estimate, trust your eyes',
@@ -402,9 +402,11 @@ window.__ModuleLoader__.load({
           const blob = await res.blob()
           const url = URL.createObjectURL(blob)
           if (!alive.current) { URL.revokeObjectURL(url); return }
+          // 服务端可能把时刻往前挪了（日落还没到、或那张图还没发布），以它回的为准。
+          const actual = res.headers.get('x-frame-time') || frameUtc
           setFrame((prev) => {
             if (prev && prev.url) URL.revokeObjectURL(prev.url)
-            return { url, utc: frameUtc }
+            return { url, utc: actual, shifted: actual !== frameUtc }
           })
         } catch (err) {
           if (alive.current) setFrame({ error: errorText(err), utc: frameUtc })
