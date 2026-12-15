@@ -10,7 +10,7 @@
  * 接口挂在 /api/sunset-glow 前缀下，只接本机请求，随插件卸载一起摘掉。
  * ============================================================================
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { buildReport, geocode } from './host/forecast.js'
 import { grabIrFrame, encodeGrayPng, alignToSlot } from './host/himawari.js'
@@ -18,6 +18,60 @@ import { normalizeCity, readSettings, stateDir, writeSettings } from './host/sta
 
 const ROUTE = '/api/sunset-glow'
 const MAX_BODY = 64 * 1024
+
+/** 云图边长（像素）。前端默认也是这个。 */
+const FRAME_SIZE = 320
+/** 一张缓存最多算新鲜多久：比这更旧就不拿来顶替用户要的那一张。 */
+const FRAME_FRESH_MS = 2 * 60 * 60 * 1000
+
+const frameFile = (dir, utc, city, size) =>
+  join(dir, `${utc}_${city.latitude.toFixed(2)}_${city.longitude.toFixed(2)}_${size}.png`)
+
+function readCached(dir, utc, city, size) {
+  try {
+    return readFileSync(frameFile(dir, utc, city, size))
+  } catch {
+    return null
+  }
+}
+
+/** 同一座城、同样大小里最新的一张；比 FRAME_FRESH_MS 还旧就不算。 */
+function readLatestCached(dir, city, size) {
+  const tail = `_${city.latitude.toFixed(2)}_${city.longitude.toFixed(2)}_${size}.png`
+  let names
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return null
+  }
+  const stamps = names
+    .filter((n) => n.endsWith(tail) && /^\d{12}_/.test(n))
+    .map((n) => n.slice(0, 12))
+    .sort()
+  for (let i = stamps.length - 1; i >= 0; i -= 1) {
+    const utc = stamps[i]
+    const ms = Date.parse(`${utc.slice(0, 4)}-${utc.slice(4, 6)}-${utc.slice(6, 8)}T${utc.slice(8, 10)}:${utc.slice(10, 12)}:00Z`)
+    if (!Number.isFinite(ms) || Date.now() - ms > FRAME_FRESH_MS) break
+    const hit = readCached(dir, utc, city, size)
+    if (hit) return { png: hit, utc }
+  }
+  return null
+}
+
+/** 真去拉一张并存盘；这一时刻已经存过就直接返回。 */
+async function buildFrame(dir, utc, city, size) {
+  const hit = readCached(dir, utc, city, size)
+  if (hit) return hit
+  const frame = await grabIrFrame({
+    timeUtc: utc,
+    center: { lat: city.latitude, lon: city.longitude },
+    size,
+  })
+  const png = encodeGrayPng(frame.width, frame.height, frame.gray)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(frameFile(dir, utc, city, size), png)
+  return png
+}
 
 function isLocalRequest(req) {
   const addr = String(req?.socket?.remoteAddress || '')
@@ -81,48 +135,41 @@ export function apply(ctx) {
       return { ok: true, report }
     },
 
-    // 云图：给一个 UTC 时刻（YYYYMMDDHHMM），取那一刻广州上空的红外云图。
+    // 云图：取某个 UTC 时刻广州上空的红外图。
     // 返回 PNG 字节 + x-frame-time 响应头（实际用的时刻，可能替你往前挪过）。
     'GET /satellite': async (req, url) => {
       const asked = String(url.searchParams.get('utc') || '')
       if (!/^\d{12}$/.test(asked)) throw new Error('云图要一个 12 位的 UTC 时刻，例如 202612140940')
-      const size = Math.min(640, Math.max(160, Number(url.searchParams.get('size')) || 320))
+      const size = Math.min(640, Math.max(160, Number(url.searchParams.get('size')) || FRAME_SIZE))
       const { city } = readSettings()
-      const center = { lat: city.latitude, lon: city.longitude }
       const dir = join(stateDir(), 'frames')
 
-      const cached = (utc) => {
-        try {
-          return readFileSync(join(dir, `${utc}_${center.lat.toFixed(2)}_${center.lon.toFixed(2)}_${size}.png`))
-        } catch {
-          return null
-        }
-      }
-      const build = async (utc) => {
-        const hit = cached(utc)
-        if (hit) return hit
-        const frame = await grabIrFrame({ timeUtc: utc, center, size })
-        const png = encodeGrayPng(frame.width, frame.height, frame.gray)
-        mkdirSync(dir, { recursive: true })
-        writeFileSync(join(dir, `${utc}_${center.lat.toFixed(2)}_${center.lon.toFixed(2)}_${size}.png`), png)
-        return png
+      // 1) 要的就是这一刻，而且存过。
+      const exact = readCached(dir, asked, city, size)
+      if (exact) return { png: exact, utc: asked }
+
+      const askedMs = Date.parse(
+        `${asked.slice(0, 4)}-${asked.slice(4, 6)}-${asked.slice(6, 8)}T${asked.slice(8, 10)}:${asked.slice(10, 12)}:00Z`,
+      )
+
+      // 2) 要的是还没发生的时刻（日落还没到），或那张图还没发布：先用手上最新的一张。
+      //    让用户干等一两分钟去拉一张他本来也等不到的图，没有意义。
+      if (Number.isFinite(askedMs) && askedMs > Date.now() - 15 * 60000) {
+        const latest = readLatestCached(dir, city, size)
+        if (latest) return latest
       }
 
-      // 先试请求的时刻。日落还没到、或那张图还没发布（404）就一路往前退，
-      // 直到退回「现在 - 15 分钟」为止——卫星快照发布有十几分钟延迟。
-      const askedMs = Date.parse(`${asked.slice(0,4)}-${asked.slice(4,6)}-${asked.slice(6,8)}T${asked.slice(8,10)}:${asked.slice(10,12)}:00Z`)
+      // 3) 真去拉。请求的是未来时刻就从「现在 - 15 分钟」往回退——
+      //    卫星快照本身有十几分钟发布延迟。
       const floorMs = Date.now() - 15 * 60000
       let lastError = null
-      // 第一次用请求的时刻；之后一律从「现在 - 15 分钟」往回退，
-      // 而不是从请求时刻往回退——请求的常常是几小时后的日落。
       for (let i = 0; i < 6; i += 1) {
         const base = i === 0
-          ? (Number.isNaN(askedMs) ? floorMs : askedMs)
+          ? (Number.isFinite(askedMs) ? Math.min(askedMs, floorMs) : floorMs)
           : floorMs - (i - 1) * 10 * 60000
         const utc = alignToSlot(new Date(base))
         try {
-          const png = await build(utc)
-          return { png, utc }
+          return { png: await buildFrame(dir, utc, city, size), utc }
         } catch (error) {
           lastError = error
         }
@@ -176,6 +223,29 @@ export function apply(ctx) {
     }),
     'sunset-glow: /api/sunset-glow 路由',
   )
+
+  // 启动时后台先拉一张：不阻塞启动，也不吵人。
+  // 用户点开时缓存里已经有了，不用干等那一分钟。
+  ctx.effect(() => {
+    let cancelled = false
+    const warm = async () => {
+      // 让 DSH 自己先启动完，别抢它开场的几秒。
+      await new Promise((resolve) => setTimeout(resolve, 10000))
+      if (cancelled) return
+      try {
+        const { city } = readSettings()
+        const dir = join(stateDir(), 'frames')
+        const utc = alignToSlot(new Date(Date.now() - 15 * 60000))
+        await buildFrame(dir, utc, city, FRAME_SIZE)
+        logger.log?.(`云图预热好了（${utc}）`)
+      } catch (error) {
+        // 没网、S3 慢，都不该在启动日志里刷红。
+        logger.log?.(`云图预热没成：${String((error && error.message) || error)}`)
+      }
+    }
+    warm()
+    return () => { cancelled = true }
+  }, 'sunset-glow: 启动时预热云图')
 
   logger.log?.(`火烧云预报已加载（城市设置：${readSettings().city.name}）`)
 }
