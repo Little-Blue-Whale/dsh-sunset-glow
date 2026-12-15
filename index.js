@@ -13,7 +13,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { buildReport, geocode } from './host/forecast.js'
-import { grabIrFrame, encodeGrayPng } from './host/himawari.js'
+import { grabIrFrame, encodeGrayPng, alignToSlot } from './host/himawari.js'
 import { normalizeCity, readSettings, stateDir, writeSettings } from './host/state.js'
 
 const ROUTE = '/api/sunset-glow'
@@ -82,25 +82,52 @@ export function apply(ctx) {
     },
 
     // 云图：给一个 UTC 时刻（YYYYMMDDHHMM），取那一刻广州上空的红外云图。
-    // 返回的是 PNG 字节，不走 JSON。同一个时刻只会下载一次，之后读盘。
+    // 返回 PNG 字节 + x-frame-time 响应头（实际用的时刻，可能替你往前挪过）。
     'GET /satellite': async (req, url) => {
-      const utc = String(url.searchParams.get('utc') || '')
-      if (!/^\d{12}$/.test(utc)) throw new Error('云图要一个 12 位的 UTC 时刻，例如 202612140940')
+      const asked = String(url.searchParams.get('utc') || '')
+      if (!/^\d{12}$/.test(asked)) throw new Error('云图要一个 12 位的 UTC 时刻，例如 202612140940')
       const size = Math.min(640, Math.max(160, Number(url.searchParams.get('size')) || 320))
       const { city } = readSettings()
-
+      const center = { lat: city.latitude, lon: city.longitude }
       const dir = join(stateDir(), 'frames')
-      const file = join(dir, `${utc}_${city.latitude.toFixed(2)}_${city.longitude.toFixed(2)}_${size}.png`)
-      try {
-        return { png: readFileSync(file) }
-      } catch {
-        // 没缓存，去拉
+
+      const cached = (utc) => {
+        try {
+          return readFileSync(join(dir, `${utc}_${center.lat.toFixed(2)}_${center.lon.toFixed(2)}_${size}.png`))
+        } catch {
+          return null
+        }
       }
-      const frame = await grabIrFrame({ timeUtc: utc, center: { lat: city.latitude, lon: city.longitude }, size })
-      const png = encodeGrayPng(frame.width, frame.height, frame.gray)
-      mkdirSync(dir, { recursive: true })
-      writeFileSync(file, png)
-      return { png }
+      const build = async (utc) => {
+        const hit = cached(utc)
+        if (hit) return hit
+        const frame = await grabIrFrame({ timeUtc: utc, center, size })
+        const png = encodeGrayPng(frame.width, frame.height, frame.gray)
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, `${utc}_${center.lat.toFixed(2)}_${center.lon.toFixed(2)}_${size}.png`), png)
+        return png
+      }
+
+      // 先试请求的时刻。日落还没到、或那张图还没发布（404）就一路往前退，
+      // 直到退回「现在 - 15 分钟」为止——卫星快照发布有十几分钟延迟。
+      const askedMs = Date.parse(`${asked.slice(0,4)}-${asked.slice(4,6)}-${asked.slice(6,8)}T${asked.slice(8,10)}:${asked.slice(10,12)}:00Z`)
+      const floorMs = Date.now() - 15 * 60000
+      let lastError = null
+      // 第一次用请求的时刻；之后一律从「现在 - 15 分钟」往回退，
+      // 而不是从请求时刻往回退——请求的常常是几小时后的日落。
+      for (let i = 0; i < 6; i += 1) {
+        const base = i === 0
+          ? (Number.isNaN(askedMs) ? floorMs : askedMs)
+          : floorMs - (i - 1) * 10 * 60000
+        const utc = alignToSlot(new Date(base))
+        try {
+          const png = await build(utc)
+          return { png, utc }
+        } catch (error) {
+          lastError = error
+        }
+      }
+      throw lastError || new Error('没有能用的卫星图')
     },
   }
 
@@ -134,6 +161,9 @@ export function apply(ctx) {
               'content-type': 'image/png',
               'content-length': result.png.length,
               'cache-control': 'private, max-age=600',
+              // 实际用的卫星时刻 —— 请求的时刻可能还没发布，被往前挪过。
+              'x-frame-time': result.utc || '',
+              'access-control-expose-headers': 'x-frame-time',
             })
             res.end(result.png)
           } else {

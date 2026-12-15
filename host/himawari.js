@@ -45,16 +45,21 @@ export function project(lat, lon) {
   return { row: COFF + (y * 180 / Math.PI) * K_PX, col: COFF + (x * 180 / Math.PI) * K_PX }
 }
 
-/** 'YYYYMMDD' + 'HHMM' -> 需要的分块列表（上下各留一段余量）。 */
-function segmentsFor(timeUtc, center) {
+/**
+ * 裁剪范围真正压到哪几个分块。
+ * 320 像素 = 320 行（2km），比一整段 550 行还窄，所以通常只下一块；
+ * 压在段边界上才多下一块。少下一块就少 2.4MB、少 3 倍等待。
+ */
+function segmentsFor(center, size) {
   const p = project(center.lat, center.lon)
   if (!p) throw new Error('这个位置在全圆盘外，Himawari 看不到')
-  const seg = Math.floor(p.row / ROWS_PER_SEG) + 1
-  const want = new Set()
-  for (let s = seg - 1; s <= seg + 1; s += 1) {
-    if (s >= 1 && s <= N_SEG) want.add(s)
-  }
-  return [...want].sort((a, b) => a - b)
+  const top = Math.floor(p.row - Math.floor(size / 2))
+  const bottom = Math.floor(p.row + Math.ceil(size / 2))
+  const first = Math.max(1, Math.floor(top / ROWS_PER_SEG) + 1)
+  const last = Math.min(N_SEG, Math.floor(bottom / ROWS_PER_SEG) + 1)
+  const out = []
+  for (let s = first; s <= last; s += 1) out.push(s)
+  return out
 }
 
 function segUrl(timeUtc, seg) {
@@ -65,7 +70,8 @@ function segUrl(timeUtc, seg) {
 
 async function fetchSegment(timeUtc, seg) {
   const { url } = segUrl(timeUtc, seg)
-  const res = await fetch(url, { signal: AbortSignal.timeout(60000) })
+  // 这块网络到 S3 有时很慢（实测 2.4MB 要近一分钟），别一超时就判死。
+  const res = await fetch(url, { signal: AbortSignal.timeout(150000) })
   if (!res.ok) throw new Error('取卫星数据失败 HTTP ' + res.status + '（' + url.split('/').pop() + '）')
   return Buffer.from(await res.arrayBuffer())
 }
@@ -97,7 +103,7 @@ async function loadSegment(timeUtc, seg) {
  * 返回 { width, height, gray: Uint8Array }，gray 已做反色（亮 = 冷云顶）。
  */
 export async function grabIrFrame({ timeUtc, center, size = 320 }) {
-  const segs = segmentsFor(timeUtc, center)
+  const segs = segmentsFor(center, size)
   const loaded = await Promise.all(segs.map((s) => loadSegment(timeUtc, s)))
   const baseRow = Math.min(...loaded.map((l) => l.firstRow))
   const totalRows = loaded.reduce((n, l) => n + l.rows, 0)
