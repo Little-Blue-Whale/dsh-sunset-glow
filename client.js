@@ -87,6 +87,7 @@ window.__ModuleLoader__.load({
         frame_loading: '正在取卫星图…（第一次要下载几 MB，慢的时候一两分钟；之后走缓存）',
         frame_error: '没拉到：',
         frame_time: '卫星时刻 {time} UTC',
+        frame_marker: '{name}（你在这儿）',
         source: '数据：Open-Meteo · 估算值，以肉眼为准',
         updated_at: '更新于 {time}',
       },
@@ -151,6 +152,7 @@ window.__ModuleLoader__.load({
         frame_loading: 'Fetching satellite image… (a few MB the first time, up to a minute or two on a slow link; cached afterwards)',
         frame_error: 'Failed: ',
         frame_time: 'Satellite time {time} UTC',
+        frame_marker: '{name} (you are here)',
         source: 'Data: Open-Meteo · an estimate, trust your eyes',
         updated_at: 'Updated {time}',
       },
@@ -212,7 +214,11 @@ window.__ModuleLoader__.load({
 .sg-error{display:flex;align-items:center;gap:10px;flex-wrap:wrap;border:1px solid var(--dsw-alias-state-error-primary);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:10px 14px;font-size:12.5px;line-height:19px;color:var(--dsw-alias-state-error-primary)}
 .sg-error-inline{font-size:11.5px;line-height:17px;color:var(--dsw-alias-state-error-primary)}
 .sg-frame{display:flex;flex-direction:column;gap:10px;align-items:flex-start}
-.sg-frame img{width:100%;max-width:420px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);image-rendering:auto;display:block}
+.sg-frame-imgwrap{position:relative;width:100%;max-width:420px}
+.sg-frame-imgwrap img{width:100%;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);image-rendering:auto;display:block}
+.sg-frame-marker{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:2px;pointer-events:none}
+.sg-frame-marker-dot{width:14px;height:14px;border-radius:50%;border:2px solid #ffe14d;box-shadow:0 0 0 2px rgba(0,0,0,.45),0 0 8px rgba(255,225,77,.9);background:rgba(255,225,77,.25)}
+.sg-frame-marker-label{font-size:11px;line-height:15px;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.85);white-space:nowrap}
 .sg-frame-meta{font-size:11.5px;line-height:17px;color:var(--dsw-alias-label-secondary)}
 .sg-foot{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11.5px;line-height:17px;color:var(--dsw-alias-label-secondary)}
 @media (max-width:560px){
@@ -689,8 +695,16 @@ window.__ModuleLoader__.load({
           }
           if (frame.loading) return h('div', { className: 'sg-hint' }, t('frame_loading'))
           if (frame.error) return h('div', { className: 'sg-error-inline', role: 'alert' }, `${t('frame_error')}${frame.error}`)
+          // 图本来就是以当前城市为中心裁的，标记点固定在图中央——
+          // 告诉看的人：这个点就是你这儿，周围哪块亮哪块暗一眼就对上了。
           return h('div', null,
-            h('img', { src: frame.url, alt: t('section_frame'), width: 320, height: 320 }),
+            h('div', { className: 'sg-frame-imgwrap' },
+              h('img', { src: frame.url, alt: t('section_frame'), width: 320, height: 320 }),
+              h('div', { className: 'sg-frame-marker' },
+                h('div', { className: 'sg-frame-marker-dot' }),
+                h('div', { className: 'sg-frame-marker-label' }, t('frame_marker', { name: report.city.name })),
+              ),
+            ),
             h('div', { className: 'sg-frame-meta' },
               t('frame_time', { time: `${frame.utc.slice(0, 4)}-${frame.utc.slice(4, 6)}-${frame.utc.slice(6, 8)} ${frame.utc.slice(8, 10)}:${frame.utc.slice(10, 12)}` })),
           )
