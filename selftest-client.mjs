@@ -49,10 +49,18 @@ const React = {
     current.effects[index] = fn
     current.deps[index] = deps
   },
-  useCallback(fn) {
+  // 真 React 的 useCallback 依赖变了会换一份新函数。替身不尊重依赖的话，
+  // loadFrame 会一直闭包着首渲染时的 null frameUtc，点击等于空跑。
+  useCallback(fn, deps) {
     const index = current.cursor += 1
-    if (!(index in current.callbacks)) current.callbacks[index] = fn
-    return current.callbacks[index]
+    const entry = current.callbacks[index]
+    const changed = !entry
+      || !Array.isArray(deps)
+      || !Array.isArray(entry.deps)
+      || deps.length !== entry.deps.length
+      || deps.some((value, i) => !Object.is(value, entry.deps[i]))
+    if (changed) current.callbacks[index] = { fn, deps: Array.isArray(deps) ? deps.slice() : null }
+    return current.callbacks[index].fn
   },
 }
 
@@ -164,6 +172,16 @@ globalThis.fetch = async (url, init) => {
     const body = JSON.parse(init.body)
     cityName = body.name
     return reply(path, { ok: true, city: { ...body } })
+  }
+  if (path.includes('/satellite')) {
+    requests.push(path)
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      headers: { get: (name) => (name === 'x-frame-time' ? '202612150800' : null) },
+      blob: () => Promise.resolve(new Blob(['fake png'])),
+      json: () => Promise.resolve({ ok: true }),
+    })
   }
   return reply(path, { ok: false, error: `unexpected ${path}` })
 }
@@ -369,6 +387,17 @@ console.log('云图：')
   check('有取云图按钮', Boolean(btn))
   check('按钮可点（说明算出了卫星时刻）', btn && btn.props.disabled === false, String(btn && btn.props.disabled))
   check('说明了红外图的读法', t2.includes('亮的是冷云顶'), '')
+
+  // 点一下，看云图出来后有没有把「你在这儿」标出来。
+  if (btn) {
+    btn.props.onClick()
+    await mounted.pump()
+    const t3 = textOf(mounted.inst.tree)
+    const imgs = findAll(mounted.inst.tree, (node) => node.type === 'img' && String(node.props.src).startsWith('blob:'))
+    check('云图出来了', imgs.length === 1, `img ${imgs.length}`)
+    check('标记点标了城市位置', t3.includes('广州（你在这儿）'), t3.slice(0, 200))
+    check('显示的是服务端回的真实时刻', t3.includes('2026-12-15 08:00'), t3.match(/20\d\d-\d\d-\d\d \d\d:\d\d/)?.[0] || '没找到')
+  }
 }
 
 console.log('切到朝霞：')
