@@ -388,10 +388,17 @@ console.log('云图：')
   check('按钮可点（说明算出了卫星时刻）', btn && btn.props.disabled === false, String(btn && btn.props.disabled))
   check('说明了红外图的读法', t2.includes('亮的是冷云顶'), '')
 
+  // 启动预热按 host 侧同一套算法拉图，两边必须算出同一个 utc，缓存才不会 miss。
+  const { sunsetFrameUtc } = await import('./host/forecast.js')
+  const expectedUtc = sunsetFrameUtc(FAKE_REPORT)
+  check('host 算出日落帧 202612140930', expectedUtc === '202612140930', String(expectedUtc))
+
   // 点一下，看云图出来后有没有把「你在这儿」标出来。
   if (btn) {
     btn.props.onClick()
     await mounted.pump()
+    const satReq = requests.find((u) => u.includes('/satellite?utc='))
+    check('前端请求的正是预热那一帧', Boolean(satReq && satReq.includes(`utc=${expectedUtc}`)), String(satReq))
     const t3 = textOf(mounted.inst.tree)
     const imgs = findAll(mounted.inst.tree, (node) => node.type === 'img' && String(node.props.src).startsWith('blob:'))
     check('云图出来了', imgs.length === 1, `img ${imgs.length}`)

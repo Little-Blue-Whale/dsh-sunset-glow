@@ -4,7 +4,7 @@
  * 默认只跑离线的算分用例（几毫秒）。加 --net 才真去拉一次广州的今日预报、
  * 搜一次城市 —— 这两步要出网，装到没网的地方也别让它红。
  */
-import { scoreGlow } from './host/forecast.js'
+import { scoreGlow, sunsetFrameUtc } from './host/forecast.js'
 import { DEFAULT_CITY, readSettings, writeSettings } from './host/state.js'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -44,6 +44,14 @@ function air({ aod = 0.35, pm25 = 30 } = {}) {
 }
 
 const at = 17.67
+
+console.log('云图预热：')
+{
+  const report = { sunset: { date: '2026-12-14', clock: '17:43' }, utcOffsetSeconds: 28800 }
+  // 17:43 当地（+8）= 09:43 UTC，减 5 分钟 = 09:38，对齐到 09:30 节拍。
+  check('日落帧 = 日落-5min 并对齐 10min 节拍', sunsetFrameUtc(report) === '202612140930', String(sunsetFrameUtc(report)))
+  check('没有日落钟点时不算帧时刻', sunsetFrameUtc({ sunset: {}, utcOffsetSeconds: 0 }) === null)
+}
 
 console.log('算分：')
 {

@@ -384,6 +384,8 @@ window.__ModuleLoader__.load({
 
       // 云图时刻：日落那一刻往前 5 分钟，对齐到卫星的 10 分钟节拍。
       // report 里的钟点是当地墙上时间，要用 utcOffsetSeconds 换算成 UTC。
+      // ⚠️ 这段算法必须和 host/forecast.js 的 sunsetFrameUtc 逐字一致 —— 启动预热
+      // 按那边算出的时刻拉图，两边对不上就还是缓存 miss。selftest-client 锁死一致。
       const frameUtc = (() => {
         const w = report ? report.sunset : null
         if (!w || !w.date || !w.clock) return null

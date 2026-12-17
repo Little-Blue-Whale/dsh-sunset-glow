@@ -382,6 +382,24 @@ export async function buildReport(city) {
   }
 }
 
+/**
+ * 云图预热要的那一帧：日落往前 5 分钟、对齐到卫星 10 分钟节拍的 UTC 时刻（12 位）。
+ * report 里的钟点是当地墙上时间，用 utcOffsetSeconds 换回 UTC。
+ *
+ * ⚠️ 这段算法和 client.js 里的 frameUtc 必须逐字一致 —— client 跑在浏览器里，
+ * 没法 import 本模块，只能各自内联。selftest-client.mjs 有断言把两边锁死。
+ */
+export function sunsetFrameUtc(report) {
+  const w = report && report.sunset
+  if (!w || !w.date || !w.clock) return null
+  const wall = Date.parse(`${w.date}T${w.clock}:00Z`)
+  if (Number.isNaN(wall)) return null
+  const utcMs = wall - (report.utcOffsetSeconds || 0) * 1000 - 5 * 60000
+  const slot = new Date(Math.floor(utcMs / 600000) * 600000)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${slot.getUTCFullYear()}${p(slot.getUTCMonth() + 1)}${p(slot.getUTCDate())}${p(slot.getUTCHours())}${p(slot.getUTCMinutes())}`
+}
+
 /** 找城市。空查询直接返回空列表，不浪费一次请求。 */
 export async function geocode(query, lang = 'zh') {
   const q = typeof query === 'string' ? query.trim() : ''
