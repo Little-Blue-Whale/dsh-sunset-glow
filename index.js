@@ -12,7 +12,7 @@
  */
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { buildReport, geocode } from './host/forecast.js'
+import { buildReport, geocode, sunsetFrameUtc } from './host/forecast.js'
 import { grabIrFrame, encodeGrayPng, alignToSlot } from './host/himawari.js'
 import { normalizeCity, readSettings, stateDir, writeSettings } from './host/state.js'
 
@@ -224,24 +224,44 @@ export function apply(ctx) {
     'sunset-glow: /api/sunset-glow 路由',
   )
 
-  // 启动时后台先拉一张：不阻塞启动，也不吵人。
-  // 用户点开时缓存里已经有了，不用干等那一分钟。
+  // 启动时后台先拉：不阻塞启动，也不吵人。关键是拉对用户真正会点的那一帧 ——
+  // 前端要的是「日落 - 5 分钟、对齐节拍」，不是「现在 - 15 分钟」，两者缓存键不同。
   ctx.effect(() => {
     let cancelled = false
     const warm = async () => {
       // 让 DSH 自己先启动完，别抢它开场的几秒。
       await new Promise((resolve) => setTimeout(resolve, 10000))
       if (cancelled) return
+      const { city } = readSettings()
+      const dir = join(stateDir(), 'frames')
+      const done = []
+
+      // 第一优先：日落帧。前端打开时请求的正是这一帧（client.js 的 frameUtc /
+      // host/forecast.js 的 sunsetFrameUtc，同一套算法）。要先 buildReport 拿到
+      // sunset 和时区；拿不到（断网等）就跳过，退到下面的兜底帧。
       try {
-        const { city } = readSettings()
-        const dir = join(stateDir(), 'frames')
+        const report = await buildReport(city)
+        const frameUtc = sunsetFrameUtc(report)
+        if (frameUtc) {
+          await buildFrame(dir, frameUtc, city, FRAME_SIZE)
+          done.push(`日落帧 ${frameUtc}`)
+        }
+      } catch (error) {
+        // report 拉不到不致命，兜底帧照拉；不刷红，只留一行。
+        logger.log?.(`日落帧预热跳过：${String((error && error.message) || error)}`)
+      }
+      if (cancelled) return
+
+      // 兜底帧：日落还没到时，/satellite 会回 latest cached（见路由第 2 步），
+      // 需要一张「现在 - 15 分钟」的近期图顶着。和关键帧分开缓存，互不影响。
+      try {
         const utc = alignToSlot(new Date(Date.now() - 15 * 60000))
         await buildFrame(dir, utc, city, FRAME_SIZE)
-        logger.log?.(`云图预热好了（${utc}）`)
+        done.push(`兜底帧 ${utc}`)
       } catch (error) {
-        // 没网、S3 慢，都不该在启动日志里刷红。
-        logger.log?.(`云图预热没成：${String((error && error.message) || error)}`)
+        logger.log?.(`云图兜底帧预热没成：${String((error && error.message) || error)}`)
       }
+      logger.log?.(done.length ? `云图预热好了：${done.join('、')}` : '云图预热没成：两帧都没拉到')
     }
     warm()
     return () => { cancelled = true }
