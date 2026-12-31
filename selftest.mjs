@@ -4,7 +4,7 @@
  * 默认只跑离线的算分用例（几毫秒）。加 --net 才真去拉一次广州的今日预报、
  * 搜一次城市 —— 这两步要出网，装到没网的地方也别让它红。
  */
-import { scoreGlow, sunsetFrameUtc } from './host/forecast.js'
+import { scoreGlow, sunsetFrameUtc, chooseSeries, eventReport, activeSunset, buildReport } from './host/forecast.js'
 import { DEFAULT_CITY, readSettings, writeSettings } from './host/state.js'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -51,6 +51,70 @@ console.log('云图预热：')
   // 17:43 当地（+8）= 09:43 UTC，减 5 分钟 = 09:38，对齐到 09:30 节拍。
   check('日落帧 = 日落-5min 并对齐 10min 节拍', sunsetFrameUtc(report) === '202612140930', String(sunsetFrameUtc(report)))
   check('没有日落钟点时不算帧时刻', sunsetFrameUtc({ sunset: {}, utcOffsetSeconds: 0 }) === null)
+}
+
+console.log('15 分钟序列：')
+{
+  // 五样齐全 → 用 15 分钟；缺一样 → 整套退回逐时。
+  const keys = ['cloud_cover_low', 'cloud_cover_mid', 'cloud_cover_high', 'precipitation', 'precipitation_probability']
+  const make = (fill) => Object.fromEntries(keys.map((k) => [k, new Array(8).fill(fill)]))
+  const full = { minutely_15: { time: new Array(8).fill('2026-12-14T00:00'), ...make(10) }, hourly: { time: new Array(4).fill('x') } }
+  check('五样齐全时选 15 分钟序列', chooseSeries(full).stepMinutes === 15, String(chooseSeries(full).stepMinutes))
+  const missing = { minutely_15: { time: new Array(8).fill('x'), ...make(10), precipitation_probability: undefined }, hourly: { time: new Array(4).fill('x') } }
+  check('缺一样时整套退回逐时', chooseSeries(missing).stepMinutes === 60, String(chooseSeries(missing).stepMinutes))
+  check('两套都没有时返回 null', chooseSeries({}) === null)
+
+  // 15 分钟刻度上的取样：高云每格在 0 / 100 之间交替。
+  // 17:30 是第 70 格（偶）→ 0%，17:45 是第 71 格（奇）→ 100%：同一个钟点小时内都在变。
+  const N = 96
+  const fill96 = (fn) => Array.from({ length: N }, (_, i) => fn(i))
+  const time96 = fill96((i) => `2026-12-14T${String(Math.floor(i / 4)).padStart(2, '0')}:${String((i % 4) * 15).padStart(2, '0')}`)
+  const series = {
+    time: time96,
+    cloud_cover_high: fill96((i) => (i % 2 === 1 ? 100 : 0)),
+    cloud_cover_mid: fill96(() => 20),
+    cloud_cover_low: fill96(() => 10),
+    precipitation: fill96(() => 0),
+    precipitation_probability: fill96(() => 5),
+  }
+  const at1745 = scoreGlow({ peakHour: 17.75, hourly: series, air: air(), stepMinutes: 15 })
+  const at1730 = scoreGlow({ peakHour: 17.5, hourly: series, air: air(), stepMinutes: 15 })
+  check('15 分钟刻度按格取云量（17:45 → 100%）', at1745.clouds.high === 100, String(at1745.clouds.high))
+  check('15 分钟序列里同一小时内也会变（17:30 → 0%）', at1730.clouds.high === 0, String(at1730.clouds.high))
+  // 降水取样也按 15 分钟：前后一小时 = 前后 4 格。
+  // 雨只下在 16:45–19:00（67–76 格），日落 17:51（第 71.4 格）前后一小时里落得着。
+  const wetSeries = { ...series, precipitation: fill96((i) => (i >= 67 && i <= 76 ? 5 : 0)) }
+  const wet15 = scoreGlow({ peakHour: 17.85, hourly: wetSeries, air: air(), stepMinutes: 15 })
+  check('15 分钟序列下雨取样覆盖日落前后一小时', wet15.rain.mm === 5, String(wet15.rain.mm))
+}
+
+console.log('晚霞翻篇（host）：')
+{
+  const baseHourly = { time: new Array(48).fill('x') }
+  const rep = (date, clock, extra = {}) => ({ date, clock, ...extra })
+  const offsetSec = 28800
+  const now = (iso) => Date.parse(iso) // UTC 毫秒
+  const ev = (raw) => eventReport({ raw, kind: 'sunset', hourly: {
+    ...baseHourly,
+    cloud_cover_high: new Array(48).fill(50), cloud_cover_mid: new Array(48).fill(20), cloud_cover_low: new Array(48).fill(10),
+    precipitation: new Array(48).fill(0), precipitation_probability: new Array(48).fill(5),
+  }, air: null, base: '2026-12-14T00:00', nowMs: Date.now() + offsetSec * 1000, offsetSec })
+  const today = ev('2026-12-14T17:43')
+  const tomorrow = ev('2026-12-15T17:44')
+  check('抬头时段结束 = 日落 +28 分钟', today.window.end === '18:11', today.window.end)
+  check('endsAt 是结束时刻的 UTC', Math.abs(Date.parse(today.endsAt) - Date.parse('2026-12-14T10:11:00Z')) < 1000, String(today.endsAt))
+  check('startsAt 是开始时刻的 UTC', Math.abs(Date.parse(today.startsAt) - Date.parse('2026-12-14T09:23:00Z')) < 1000, String(today.startsAt))
+  check('还没到结束：看今天', activeSunset({ sunset: today, sunsetNext: tomorrow }, now('2026-12-14T10:10:59Z')).date === '2026-12-14')
+  check('结束那一刻起：看明天', activeSunset({ sunset: today, sunsetNext: tomorrow }, now('2026-12-14T10:11:00Z')).date === '2026-12-15')
+  check('结束后（还没到零点）就已经是明天', activeSunset({ sunset: today, sunsetNext: tomorrow }, now('2026-12-14T13:00:00Z')).date === '2026-12-15')
+  // 明天那一场结束后没有后天了：不硬造一个不存在的场次。
+  check('没有明天那一场时回到今天（不编）', activeSunset({ sunset: today, sunsetNext: null }, now('2026-12-14T13:00:00Z')).date === '2026-12-14')
+  check('云图预热跟着翻篇：结束后算的是明天那一帧', (() => {
+    const r = { sunset: today, sunsetNext: tomorrow, utcOffsetSeconds: offsetSec }
+    const after = sunsetFrameUtc(r, now('2026-12-14T10:11:00Z'))
+    const before = sunsetFrameUtc(r, now('2026-12-14T10:10:00Z'))
+    return after === '202612150930' && before === '202612140930'
+  })(), `${sunsetFrameUtc({ sunset: today, sunsetNext: tomorrow, utcOffsetSeconds: offsetSec }, now('2026-12-14T10:11:00Z'))} / ${sunsetFrameUtc({ sunset: today, sunsetNext: tomorrow, utcOffsetSeconds: offsetSec }, now('2026-12-14T10:10:00Z'))}`)
 }
 
 console.log('算分：')

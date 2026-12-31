@@ -68,6 +68,14 @@ const React = {
 
 const styleNodes = []
 globalThis.document = {
+  visibilityState: 'visible',
+  listeners: {},
+  addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn) },
+  removeEventListener(name, fn) {
+    const list = this.listeners[name] || []
+    const at = list.indexOf(fn)
+    if (at >= 0) list.splice(at, 1)
+  },
   querySelectorAll: () => [],
   createElement: () => {
     const node = {
@@ -99,11 +107,15 @@ const FAKE_REPORT = {
   city: { name: '广州', admin1: '广东', country: '中国', latitude: 23.1167, longitude: 113.25 },
   date: '2026-12-14',
   utcOffsetSeconds: 28800,
+  resolution: 15,
   sunset: {
     kind: 'sunset',
     date: '2026-12-14',
     clock: '17:43',
     passed: false,
+    ended: false,
+    startsAt: '2026-12-14T09:23:00.000Z',
+    endsAt: '2026-12-14T10:11:00.000Z',
     window: { start: '17:23', peakStart: '17:38', peakEnd: '17:58', end: '18:11' },
     score: 82,
     level: 'good',
@@ -119,11 +131,37 @@ const FAKE_REPORT = {
       { key: 'rain', weight: 0.08, suit: 1, value: 0 },
     ],
   },
+  sunsetNext: {
+    kind: 'sunset',
+    date: '2026-12-15',
+    clock: '17:44',
+    passed: false,
+    ended: false,
+    startsAt: '2026-12-15T09:24:00.000Z',
+    endsAt: '2026-12-15T10:12:00.000Z',
+    window: { start: '17:24', peakStart: '17:39', peakEnd: '17:59', end: '18:12' },
+    score: 71,
+    level: 'good',
+    limiter: 'none',
+    clouds: { high: 60, mid: 20, low: 10 },
+    aerosol: { aod: 0.35, pm25: 31.2, source: 'aod' },
+    rain: { mm: 0, prob: 10 },
+    factors: [
+      { key: 'high', weight: 0.4, suit: 0.917, value: 60 },
+      { key: 'low', weight: 0.24, suit: 0.96, value: 10 },
+      { key: 'mid', weight: 0.19, suit: 0.95, value: 20 },
+      { key: 'aerosol', weight: 0.09, suit: 0.975, value: 0.35 },
+      { key: 'rain', weight: 0.08, suit: 1, value: 0 },
+    ],
+  },
   sunrise: {
     kind: 'sunrise',
     date: '2026-12-15',
     clock: '07:00',
     passed: false,
+    ended: false,
+    startsAt: '2026-12-14T22:40:00.000Z',
+    endsAt: '2026-12-14T23:28:00.000Z',
     window: { start: '06:40', peakStart: '06:55', peakEnd: '07:15', end: '07:28' },
     // 故意给一个「基本没有」：这一档的结论文案带 {when}，能验出「明早」有没有替换成功。
     score: 12,
@@ -144,12 +182,20 @@ const FAKE_REPORT = {
 }
 
 // 默认看哪一场是按钟点定的；测试里把钟点钉死，不然上午跑和下午跑断言不一样。
+// 「现在」也钉死：广州 18:00（UTC 10:00），在抬头时段 17:23–18:11 之内。
 const RealDate = globalThis.Date
+let fakeNowMs = Date.parse('2026-12-14T10:00:00.000Z')
 globalThis.Date = class extends RealDate {
+  constructor(...args) {
+    if (args.length === 0) super(fakeNowMs)
+    else super(...args)
+  }
   getHours() { return 18 }
+  static now() { return fakeNowMs }
 }
 
 let cityName = '广州'
+let reportData = FAKE_REPORT
 globalThis.fetch = async (url, init) => {
   const path = String(url)
   if (path.endsWith('/state')) {
@@ -157,7 +203,7 @@ globalThis.fetch = async (url, init) => {
     return reply(path, { ok: true, city: { name: cityName, admin1: '广东', country: '中国', latitude: 23.1167, longitude: 113.25 } })
   }
   if (path.endsWith('/forecast')) {
-    return reply(path, { ok: true, report: { ...FAKE_REPORT, city: { ...FAKE_REPORT.city, name: cityName } } })
+    return reply(path, { ok: true, report: { ...reportData, city: { ...reportData.city, name: cityName } } })
   }
   if (path.includes('/geocode')) {
     return reply(path, {
@@ -190,6 +236,13 @@ globalThis.fetch = async (url, init) => {
 
 let captured = null
 globalThis.window = {
+  listeners: {},
+  addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn) },
+  removeEventListener(name, fn) {
+    const list = this.listeners[name] || []
+    const at = list.indexOf(fn)
+    if (at >= 0) list.splice(at, 1)
+  },
   __ModuleLoader__: {
     load(spec) { captured = spec },
   },
@@ -431,6 +484,83 @@ console.log('切到朝霞：')
     await mounted.pump()
     check('切得回晚霞', textOf(mounted.inst.tree).includes('82'))
   }
+}
+
+console.log('云量分层（新读法）：')
+{
+  const t4 = textOf(mounted.inst.tree)
+  check('高云现实测值和结论', t4.includes('55%') && t4.includes('正合适：能接住光'), '')
+  check('中云现实测值和结论', t4.includes('25%') && t4.includes('正好：添一层红，不挡光'), '')
+  check('低云现实测值和结论', t4.includes('12%') && t4.includes('不挡光：光能照到上面的云'), '')
+  check('每层都标了合适区间', t4.includes('合适区间 30–75%') && t4.includes('合适区间 0–45%') && t4.includes('合适区间 0–25%'), '')
+  check('底部说明了圆点/色带/颜色', t4.includes('圆点 = 这层今天的云量') && t4.includes('绿 = 帮上忙'), '')
+  const dots = findAll(mounted.inst.tree, (n) => n.props && n.props.className === 'sg-dot')
+  check('三层各一个圆点', dots.length === 3, String(dots.length))
+  check('圆点位置就是实测百分比', dots.length === 3 && dots[0].props.style.left === '55%' && dots[1].props.style.left === '25%' && dots[2].props.style.left === '12%',
+    dots.map((d) => d.props.style.left).join(','))
+  const bands = findAll(mounted.inst.tree, (n) => n.props && n.props.className === 'sg-band')
+  check('每层一个合适区间色带', bands.length === 3 && bands[0].props.style.left === '30%' && bands[0].props.style.width === '45%', bands.map((b) => `${b.props.style.left}/${b.props.style.width}`).join(','))
+  // 红/绿只是颜色，结论文字要能直接读懂；给一个拖后腿的层看有没有标出来。
+  const dragReport = {
+    ...FAKE_REPORT,
+    sunset: {
+      ...FAKE_REPORT.sunset,
+      score: 30, level: 'weak', limiter: 'low',
+      clouds: { high: 55, mid: 25, low: 90 },
+      factors: FAKE_REPORT.sunset.factors.map((f) => (f.key === 'low' ? { ...f, suit: 0.05, value: 90 } : f)),
+    },
+  }
+  reportData = dragReport
+  const reloadBtn = findAll(mounted.inst.tree, (n) => n.type === 'button' && String(textOf(n)) === '刷新')[0]
+  reloadBtn.props.onClick()
+  await mounted.pump()
+  const t5 = textOf(mounted.inst.tree)
+  check('低云 90% 给的是「压死地平线」', t5.includes('90%') && t5.includes('压死地平线：下面全暗'), t5.match(/[^ ]{0,12}90%[^ ]{0,12}/)?.[0] || '')
+  check('拖后腿的那层打了标', t5.includes('最拖后腿'), '')
+  check('高云 55% 仍说正合适', t5.includes('正合适：能接住光'), '')
+  check('分数变化标了箭头', t5.includes('\u2193') && findAll(mounted.inst.tree, (n) => n.props && n.props.className === 'sg-delta').length === 1, '')
+  reportData = FAKE_REPORT
+}
+
+console.log('晚霞翻篇（不等零点）：')
+{
+  const { pickSunset, autoIntervalMs } = moduleExport.__test
+  // 广州 18:00（假时间）还在抬头时段里：今天。
+  check('窗口结束前看今天', pickSunset(FAKE_REPORT, Date.parse('2026-12-14T10:00:00Z')).date === '2026-12-14', '')
+  // 18:12（UTC 10:12）刚过窗口结束：翻到明天，哪怕还没到零点。
+  check('窗口一结束就翻到明天', pickSunset(FAKE_REPORT, Date.parse('2026-12-14T10:12:00Z')).date === '2026-12-15', '')
+  check('没到结束那一刻不提前翻', pickSunset(FAKE_REPORT, Date.parse('2026-12-14T10:10:59Z')).date === '2026-12-14', '')
+  // 临近可看时段（窗口开始前两小时内）5 分钟；平时 15 分钟。
+  check('平时 15 分钟刷一次', autoIntervalMs(FAKE_REPORT, Date.parse('2026-12-14T02:00:00Z')) === 15 * 60000, '')
+  check('窗口开始前两小时内改 5 分钟', autoIntervalMs(FAKE_REPORT, Date.parse('2026-12-14T08:00:00Z')) === 5 * 60000, '')
+  // 今天那场结束后，节奏跟着「明天」那一场走，不冷掉。
+  check('翻到明天后仍按明天的窗口提速', autoIntervalMs(FAKE_REPORT, Date.parse('2026-12-14T12:00:00Z')) === 15 * 60000
+    && autoIntervalMs(FAKE_REPORT, Date.parse('2026-12-15T07:30:00Z')) === 5 * 60000, '')
+
+  // 真把「现在」拨过结束时刻，再触发一次对表：页面自己换成明天。
+  fakeNowMs = Date.parse('2026-12-14T10:12:00.000Z')
+  for (const fn of window.listeners.focus || []) fn()
+  await mounted.pump()
+  const t6 = textOf(mounted.inst.tree)
+  check('过了结束时刻页面自动显示明天', t6.includes('2026-12-15') && t6.includes('71') && !t6.includes('82'), '')
+  check('结论改口说「明晚」', t6.includes('明晚'), '')
+  check('不再标「今天的日落已经过了」', !t6.includes('今天的日落已经过了'), '')
+  // 明天这场还没到，所以也不再显示「就在这会儿」。
+  check('明天这场不显示「就在这会儿」', !t6.includes('就在这会儿'), '')
+  check('翻篇后云图按钮还可用（算的是明晚那一帧）', (() => {
+    const btn = findAll(mounted.inst.tree, (n) => n.type === 'button' && String(textOf(n)) === '拉一张云图')[0]
+    return Boolean(btn) && btn.props.disabled === false
+  })(), '')
+  // 回到今天看颜色：窗口开始前 2 小时到结束内显示「就在这会儿」。
+  fakeNowMs = Date.parse('2026-12-14T10:00:00.000Z')
+  for (const fn of window.listeners.focus || []) fn()
+  await mounted.pump()
+  const t7 = textOf(mounted.inst.tree)
+  check('窗口内显示「就在这会儿，抬头看看」', t7.includes('就在这会儿，抬头看看'), '')
+  check('回到今天这场（82）', t7.includes('82'), '')
+  check('页脚写了自动更新节奏', t7.includes('每 15 分钟自动更新') || t7.includes('每 5 分钟自动更新'), '')
+  check('页脚写了云量数据步长', t7.includes('云量：15 分钟一档'), '')
+  check('页脚写了更新年龄', t7.includes('更新于') && (t7.includes('刚刚') || t7.includes('分钟前')), '')
 }
 
 console.log('换城市：')

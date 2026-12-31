@@ -5,6 +5,9 @@
  *   air        https://air-quality-api.open-meteo.com/v1/air-quality   气溶胶 / PM2.5
  *   geocoding  https://geocoding-api.open-meteo.com/v1/search          换城市时找坐标
  *
+ * 分层云量和降水优先用 15 分钟序列（minutely_15）：日落那一刻正好落在两格之间时，
+ * 靠它插出来的值比拿整点线性插值更贴近那一刻。接口没给 15 分钟数据就退回逐时。
+ *
  * 为什么在服务端拉：浏览器直接 fetch 会碰 CORS，而且这台机器的网络出口、
  * 代理设置由 Host 统一管，走 Host 最稳。这里只做「取数 + 算分」，
  * 不写任何给人看的句子 —— 文案全在 Client 的 locale 里。
@@ -132,10 +135,10 @@ function forecastUrl(city) {
     latitude: String(city.latitude),
     longitude: String(city.longitude),
     hourly: 'cloud_cover_low,cloud_cover_mid,cloud_cover_high,precipitation,precipitation_probability',
+    minutely_15: 'cloud_cover_low,cloud_cover_mid,cloud_cover_high,precipitation,precipitation_probability',
     daily: 'sunrise,sunset',
     timezone: 'auto',
-    // 两天：今天傍晚的晚霞 + 明天早上的朝霞。下午才打开的人，今早的朝霞已经过了，
-    // 只拉一天会让朝霞那一栏永远是过期数据。
+    // 两天：今天的晚霞 + 明天的晚霞（今天这场结束后自动翻过去）+ 下一次朝霞。
     forecast_days: '2',
   })
   return `${FORECAST_URL}?${query.toString()}`
@@ -152,6 +155,27 @@ function airUrl(city) {
   return `${AIR_URL}?${query.toString()}`
 }
 
+/* ───────────────────────────── 取哪套序列 ───────────────────────────── */
+
+const CLOUD_KEYS = ['cloud_cover_high', 'cloud_cover_mid', 'cloud_cover_low', 'precipitation', 'precipitation_probability']
+
+/**
+ * 15 分钟序列要五层数据齐全才用；缺一样（有些格点不提供）就整套退回逐时，
+ * 别一半用 15 分钟一半用小时，插值会错位。导出给 selftest.mjs。
+ */
+export function chooseSeries(forecast) {
+  const m = forecast && forecast.minutely_15
+  if (m && Array.isArray(m.time) && m.time.length > 0
+    && CLOUD_KEYS.every((key) => Array.isArray(m[key]) && m[key].length === m.time.length)) {
+    return { series: m, stepMinutes: 15 }
+  }
+  const h = forecast && forecast.hourly
+  if (h && Array.isArray(h.time) && h.time.length > 0) {
+    return { series: h, stepMinutes: 60 }
+  }
+  return null
+}
+
 /* ───────────────────────────── 算分 ───────────────────────────── */
 
 /**
@@ -165,17 +189,24 @@ function airUrl(city) {
  *
  * 阈值（great/good/fair/weak/none）另外放在 Client 的 locale 里，这里只给数字。
  */
-/** 导出给 selftest.mjs 用；插件运行时只走 buildReport。 */
-export function scoreGlow({ peakHour, hourly, air, kind = 'sunset' }) {
+/**
+ * 导出给 selftest.mjs 用；插件运行时只走 buildReport。
+ * stepMinutes 只影响云量和降水（hourly 参数里装的是那套序列）的取样步长；
+ * 气溶胶永远是逐时数据。
+ */
+export function scoreGlow({ peakHour, hourly, air, kind = 'sunset', stepMinutes = 60 }) {
   // 函数体里还叫 sunsetHour：这条曲线原本是照着晚霞定出来的形状，朝霞只是换了
   // 抬头的时刻、并单独折算气溶胶，其余照样适用。
   const sunsetHour = peakHour
-  const high = pct(sample(hourly.cloud_cover_high, sunsetHour))
-  const mid = pct(sample(hourly.cloud_cover_mid, sunsetHour))
-  const low = pct(sample(hourly.cloud_cover_low, sunsetHour))
+  // 每小时几格：逐时是 1，15 分钟是 4。
+  const perHour = stepMinutes === 15 ? 4 : 1
+  const peakIndex = sunsetHour * perHour
+  const high = pct(sample(hourly.cloud_cover_high, peakIndex))
+  const mid = pct(sample(hourly.cloud_cover_mid, peakIndex))
+  const low = pct(sample(hourly.cloud_cover_low, peakIndex))
 
   // 降水看日落前后一小时内的最大值 —— 一场过云雨也会把晚霞毁掉。
-  const rainSamples = [sunsetHour - 1, sunsetHour, sunsetHour + 1]
+  const rainSamples = [peakIndex - perHour, peakIndex, peakIndex + perHour]
   const rainMm = Math.max(0, ...rainSamples.map((h) => num(sample(hourly.precipitation, h)) ?? 0))
   const rainProb = Math.max(0, ...rainSamples.map((h) => num(sample(hourly.precipitation_probability, h)) ?? 0))
 
@@ -293,22 +324,30 @@ export function scoreGlow({ peakHour, hourly, air, kind = 'sunset' }) {
 /* ───────────────────────────── 对外 ───────────────────────────── */
 
 /**
- * 一个时刻的完整结果：算分 + 抬头时段 + 过没过。
+ * 一个时刻的完整结果：算分 + 抬头时段 + 过没过（passed）/ 抬头的窗口结没结束（ended）。
  * 晚霞和朝霞除时刻、气溶胶折算外没有别的差别，走同一个函数。
+ * startsAt / endsAt 是给界面用的真实 UTC 时刻：跨过 endsAt 这场就结束了，
+ * 晚霞在那一刻翻到明天（不是等零点）。导出给 selftest.mjs。
  */
-function eventReport({ raw, kind, hourly, air, base, nowMs }) {
+export function eventReport({ raw, kind, hourly, air, base, nowMs, offsetSec = 0, stepMinutes = 60 }) {
   const peakHour = hourIndexOf(raw, base)
   if (peakHour === null) {
     throw new Error(kind === 'sunrise' ? '日出时间格式不对' : '日落时间格式不对')
   }
-  const scored = scoreGlow({ peakHour, hourly, air, kind })
+  const scored = scoreGlow({ peakHour, hourly, air, kind, stepMinutes })
   const wallMs = wallClockMs(raw)
+  const offsetMs = (Number(offsetSec) || 0) * 1000
+  const startsWall = wallMs === null ? null : wallMs + WINDOW_OFFSETS.start * 60000
+  const endsWall = wallMs === null ? null : wallMs + WINDOW_OFFSETS.end * 60000
 
   return {
     kind,
     date: String(raw).slice(0, 10),
     clock: clockOf(raw, 0),
     passed: wallMs !== null && nowMs >= wallMs,
+    ended: endsWall !== null && nowMs >= endsWall,
+    startsAt: startsWall === null ? null : new Date(startsWall - offsetMs).toISOString(),
+    endsAt: endsWall === null ? null : new Date(endsWall - offsetMs).toISOString(),
     window: {
       start: clockOf(raw, WINDOW_OFFSETS.start),
       peakStart: clockOf(raw, WINDOW_OFFSETS.peakStart),
@@ -325,15 +364,22 @@ function eventReport({ raw, kind, hourly, air, base, nowMs }) {
   }
 }
 
-/** 拉一次数据、算两次分（今天傍晚的晚霞 + 下一次朝霞）。抛出的都是能直接显示的中文短语。 */
+/**
+ * 拉一次数据、算好今天傍晚的晚霞 + 明天傍晚的晚霞 + 下一次朝霞。
+ * 抛出的都是能直接显示的中文短语。
+ *
+ * sunset 永远是「今天」这一场，sunsetNext 是「明天」那一场；界面上用日期和
+ * endsAt 判断今天这场结束了没有 —— 结束了就显示 sunsetNext，不等到零点。
+ */
 export async function buildReport(city) {
   if (!city || typeof city !== 'object') throw new Error('还没有选城市')
 
   const forecast = await fetchJson(forecastUrl(city))
-  const hourly = forecast && forecast.hourly
-  if (!hourly || !Array.isArray(hourly.time) || hourly.time.length === 0) {
+  const picked = chooseSeries(forecast)
+  if (!picked) {
     throw new Error('天气服务没返回逐时数据')
   }
+  const { series, stepMinutes } = picked
   const daily = (forecast && forecast.daily) || {}
   const sunsets = Array.isArray(daily.sunset) ? daily.sunset : []
   const sunrises = Array.isArray(daily.sunrise) ? daily.sunrise : []
@@ -341,10 +387,12 @@ export async function buildReport(city) {
   if (!sunsetRaw) throw new Error('天气服务没返回今天的日落时间')
   if (!sunrises[0]) throw new Error('天气服务没返回今天的日出时间')
 
-  // 逐时数组从哪天几点开始 —— 后面所有下标都相对它算。
-  const base = hourly.time[0]
+  // 序列从哪天几点开始 —— 后面所有下标都相对它算。
+  const base = series.time[0]
   const offsetSec = num(forecast.utc_offset_seconds) ?? 0
   const nowMs = Date.now() + offsetSec * 1000
+  const perHour = stepMinutes === 15 ? 4 : 1
+  const lastHour = (series.time.length - 1) / perHour
 
   // 气溶胶是加分项，不是必需项：这一块挂了就当没有，别让整页失败。
   let air = null
@@ -354,14 +402,22 @@ export async function buildReport(city) {
     air = null
   }
 
-  const sunset = eventReport({ raw: sunsetRaw, kind: 'sunset', hourly, air, base, nowMs })
+  const make = (raw, kind) => eventReport({ raw, kind, hourly: series, air, base, nowMs, offsetSec, stepMinutes })
+  // 数组没覆盖到这个时刻就不能算：越界会被插值悄悄夹到最后一格，出来是假数。
+  const covers = (raw) => {
+    const peak = hourIndexOf(raw, base)
+    return peak !== null && peak <= lastHour + 0.01
+  }
+
+  const todaySunset = make(sunsetRaw, 'sunset')
+  const sunsetNext = sunsets[1] && covers(sunsets[1]) ? make(sunsets[1], 'sunset') : null
 
   // 朝霞取「下一次还没到的日出」：今天早上已经过去了就给明天早上。
   // 下午打开这一页的人要的是明早，不是一份早就作废的今早分数。
-  const todaySunrise = eventReport({ raw: sunrises[0], kind: 'sunrise', hourly, air, base, nowMs })
-  const tomorrowSunrise = sunrises[1] && hourly.time.length >= 48
-    // 数组只有一天时不能取第 25 格 —— 越界会被插值悄悄夹到最后一格。
-    ? eventReport({ raw: sunrises[1], kind: 'sunrise', hourly, air, base, nowMs })
+  const todaySunrise = make(sunrises[0], 'sunrise')
+  const tomorrowSunrise = sunrises[1] && covers(sunrises[1])
+    // 数组没覆盖到明早时不能取第 2 天的格 —— 越界会被插值悄悄夹到最后一格。
+    ? make(sunrises[1], 'sunrise')
     : null
   const sunrise = todaySunrise.passed && tomorrowSunrise ? tomorrowSunrise : todaySunrise
 
@@ -373,24 +429,42 @@ export async function buildReport(city) {
       latitude: city.latitude,
       longitude: city.longitude,
     },
-    date: sunset.date,
+    date: todaySunset.date,
     // 云图要用：把 report 里的当地墙上时间换算成 UTC 需要它。
     utcOffsetSeconds: offsetSec,
-    sunset,
+    // 云量和降水用的步长（15 或 60 分钟），界面要标数据粗细分时用得上。
+    resolution: stepMinutes,
+    sunset: todaySunset,
+    sunsetNext,
     sunrise,
     updatedAt: new Date().toISOString(),
   }
 }
 
 /**
+ * 现在该看哪一场晚霞：今天这场抬头的窗口结束前看今天，结束后看明天。
+ * 没到零点就已经翻过去，所以判断的是 endsAt 而不是日期。
+ */
+export function activeSunset(report, nowMs = Date.now()) {
+  const today = report && report.sunset ? report.sunset : null
+  const next = report && report.sunsetNext ? report.sunsetNext : null
+  if (today && next && next.date !== today.date && today.endsAt) {
+    const ends = Date.parse(today.endsAt)
+    if (Number.isFinite(ends) && nowMs >= ends) return next
+  }
+  return today
+}
+
+/**
  * 云图预热要的那一帧：日落往前 5 分钟、对齐到卫星 10 分钟节拍的 UTC 时刻（12 位）。
  * report 里的钟点是当地墙上时间，用 utcOffsetSeconds 换回 UTC。
+ * 「日落」取的是 activeSunset：今天这场结束、界面翻到明天后，预热的是明天那一帧。
  *
  * ⚠️ 这段算法和 client.js 里的 frameUtc 必须逐字一致 —— client 跑在浏览器里，
  * 没法 import 本模块，只能各自内联。selftest-client.mjs 有断言把两边锁死。
  */
-export function sunsetFrameUtc(report) {
-  const w = report && report.sunset
+export function sunsetFrameUtc(report, nowMs = Date.now()) {
+  const w = activeSunset(report, nowMs)
   if (!w || !w.date || !w.clock) return null
   const wall = Date.parse(`${w.date}T${w.clock}:00Z`)
   if (Number.isNaN(wall)) return null
